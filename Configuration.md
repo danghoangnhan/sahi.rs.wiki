@@ -14,6 +14,8 @@ let sahi = Sahi::builder()
     .match_metric(MatchMetric::IOU)
     .class_aware(true)
     .include_full_image(false)
+    .num_threads(0)            // 0 = auto (requires `parallel` feature)
+    .parallel_inference(false) // true only for pure-Rust callbacks
     .cpu()      // or .cuda()
     .build();
 ```
@@ -28,7 +30,9 @@ let sahi = Sahi::builder()
 | `match_metric(m)` | `MatchMetric` | `IOU` | Overlap metric: `IOU` or `IOS` |
 | `class_aware(b)` | `bool` | `true` | Only compare detections of the same class |
 | `include_full_image(b)` | `bool` | `false` | Also run inference on the full (unsliced) image |
-| `cpu()` | — | — | Force CPU backend |
+| `num_threads(n)` | `usize` | `0` | CPU threads for parallel extraction (0 = auto, requires `parallel` feature) |
+| `parallel_inference(b)` | `bool` | `false` | Parallelize inference calls (only safe for pure-Rust callbacks) |
+| `cpu()` | — | — | Force CPU backend (applies parallelism settings) |
 | `cuda()` | — | — | Force CUDA backend (requires `cuda` feature) |
 | `backend(b)` | `BoxedBackend` | auto | Provide a custom backend |
 
@@ -61,15 +65,25 @@ Controls how duplicate detections are merged after sliced inference.
 
 See [[NMS Algorithms|NMS-Algorithms]] for detailed explanations of each algorithm and metric.
 
+## CpuBackendConfig
+
+Configuration for the CPU backend.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `num_threads` | `usize` | `0` | Thread count for parallel processing (0 = auto). Only used with `parallel` feature. |
+| `parallel_inference` | `bool` | `false` | Enable parallel inference calls across slices. **Warning:** Not safe with Python/GIL-bound callbacks. Only enable for pure-Rust callbacks. |
+
 ## CudaBackendConfig
 
 Configuration for the CUDA backend (requires `cuda` feature).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `device_id` | `u32` | `0` | GPU device index |
-| `num_streams` | `u32` | `2` | Number of CUDA streams for concurrent execution |
+| `device_id` | `usize` | `0` | GPU device index |
+| `num_streams` | `usize` | `2` | Number of CUDA streams for concurrent kernel execution |
 | `max_batch_size` | `usize` | `8` | Maximum slices per inference batch |
+| `pipeline` | `bool` | `true` | Enable extract/infer pipelining: GPU extraction of chunk N+1 overlaps with CPU inference of chunk N |
 
 ## ModelConfig
 
@@ -126,3 +140,15 @@ let config = ModelConfig::builder()
 ### IOU vs IOS
 - Use **IOU** (default) for general detection tasks
 - Use **IOS** when small objects may be fully contained inside larger detections (nested boxes)
+
+### Parallelism (`parallel` feature)
+- Enable the `parallel` feature for CPU-bound workloads with many slices
+- `num_threads(0)` (auto) is best for most cases — Rayon detects available cores
+- `parallel_inference(true)` only with pure-Rust callbacks — Python/GIL callbacks will contend on the GIL with extra overhead
+- For Python callbacks, leave `parallel_inference(false)` — slice extraction is still parallelized, but inference uses safe sequential `infer_batch()`
+
+### CUDA Pipelining
+- `pipeline: true` (default) overlaps GPU extraction with CPU inference
+- Most effective when `max_batch_size` is small relative to total slices (more chunks = more overlap opportunities)
+- `num_streams: 2` is a good default; increase to 4 for very large images with many slices
+- Pipelining has no effect when all slices fit in a single batch

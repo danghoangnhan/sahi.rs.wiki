@@ -24,6 +24,22 @@ let detections: Vec<Detection> = sahi.predict(&image, &callback)?;
 
 Fluent builder for `Sahi`. See [[Configuration]] for all options.
 
+| Method | Description |
+|--------|-------------|
+| `slice_size(w, h)` | Tile dimensions |
+| `overlap(w_ratio, h_ratio)` | Overlap ratios (clamped 0.0--0.9) |
+| `match_threshold(t)` | Overlap score for merging/suppression |
+| `confidence_threshold(t)` | Minimum confidence |
+| `postprocess_type(t)` | `NMS`, `NMM`, or `GREEDYNMM` |
+| `match_metric(m)` | `IOU` or `IOS` |
+| `class_aware(b)` | Class-aware postprocessing |
+| `include_full_image(b)` | Also infer on full image |
+| `num_threads(n)` | CPU thread count (0 = auto, requires `parallel` feature) |
+| `parallel_inference(b)` | Parallel inference calls (Rust-only callbacks) |
+| `cpu()` | Force CPU backend |
+| `cuda()` | Force CUDA backend |
+| `backend(b)` | Custom backend |
+
 ---
 
 ## Slicing
@@ -303,11 +319,45 @@ pub trait Backend: Send + Sync + Debug {
 
 ### CpuBackend
 
-Always available. Processes slices sequentially on CPU.
+Always available. Sequential by default; parallel slice extraction with the `parallel` feature.
+
+| Method | Description |
+|--------|-------------|
+| `new()` | Default configuration |
+| `with_config(config)` | Custom `CpuBackendConfig` |
+| `with_threads(n)` | Set thread count (builder-style) |
+| `with_parallel_inference(b)` | Enable parallel inference (builder-style) |
+| `config()` | Get current `CpuBackendConfig` |
+
+### CpuBackendConfig
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `num_threads` | `usize` | `0` | Thread count (0 = auto). Requires `parallel` feature. |
+| `parallel_inference` | `bool` | `false` | Parallel inference. **Not safe** with Python/GIL callbacks. |
 
 ### CudaBackend
 
-GPU-accelerated backend (requires `cuda` feature). Uploads image once, extracts slices via CUDA kernel.
+GPU-accelerated backend (requires `cuda` feature). Uploads image once, extracts slices concurrently via CUDA streams, supports extract/infer pipelining.
+
+| Method | Description |
+|--------|-------------|
+| `new()` | Default configuration |
+| `with_config(config)` | Custom `CudaBackendConfig` |
+| `device()` | Get CUDA device handle |
+| `kernel_loaded()` | Check if PTX kernel is loaded |
+| `config()` | Get current config |
+| `upload_image(image)` | Upload image to GPU |
+| `download(gpu_data)` | Download data from GPU |
+
+### CudaBackendConfig
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `device_id` | `usize` | `0` | GPU device index |
+| `num_streams` | `usize` | `2` | CUDA streams for concurrent extraction |
+| `max_batch_size` | `usize` | `8` | Max slices per inference batch |
+| `pipeline` | `bool` | `true` | Overlap GPU extraction with CPU inference across chunks |
 
 ### BoxedBackend
 

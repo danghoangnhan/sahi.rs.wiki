@@ -11,6 +11,9 @@
 [dependencies]
 sahi = "0.1"
 
+# With CPU parallelism
+sahi = { version = "0.1", features = ["parallel"] }
+
 # With CUDA support
 sahi = { version = "0.1", features = ["cuda"] }
 
@@ -21,16 +24,18 @@ sahi = { version = "0.1", features = ["models"] }
 ## Build Commands
 
 ```bash
-cargo check                    # Check compilation (CPU only)
-cargo check --features cuda    # Check with CUDA support
-cargo test                     # Run all tests
-cargo run --example basic      # Run example
+cargo check                        # Check compilation (CPU only)
+cargo check --features parallel    # With CPU parallelism (rayon)
+cargo check --features cuda        # With CUDA support
+cargo test                         # Run all tests
+cargo run --example basic          # Run example
 ```
 
 ## Feature Flags
 
 | Feature | Description |
 |---------|-------------|
+| `parallel` | CPU parallelism via rayon for slice extraction |
 | `cuda` | GPU acceleration via cudarc (requires CUDA toolkit) |
 | `python` | PyO3 Python bindings |
 | `onnx` | ONNX Runtime support for model inference (CPU) |

@@ -146,16 +146,22 @@ classDiagram
 
     class CpuBackend {
         -config: CpuBackendConfig
+        -thread_pool: ThreadPool (parallel feature)
         +new() CpuBackend
+        +with_config(CpuBackendConfig) CpuBackend
+        +with_threads(n) CpuBackend
+        +with_parallel_inference(bool) CpuBackend
     }
 
     class CudaBackend {
         -config: CudaBackendConfig
-        -device: Option~CudaDevice~
+        -device: Option~Arc~CudaDevice~~
         -kernel_loaded: bool
         +upload_image(data) CudaSlice
         +extract_slice_gpu(src, slice) CudaSlice
+        +extract_slice_on_stream(src, slice, stream) CudaSlice
         +download(gpu_data) Vec~u8~
+        +create_streams() Vec~CudaStream~
     }
 
     Backend <|.. CpuBackend : implements
@@ -164,30 +170,58 @@ classDiagram
 
 ### CPU Backend
 
-Sequential processing: for each slice, extract pixels from the source image on CPU, then call the inference callback. Simple and always available.
+Processes slices on CPU with two modes:
+
+- **Sequential (default):** Extracts all slices, then calls `infer_batch()` once. Always available.
+- **Parallel (with `parallel` feature):** Uses a Rayon thread pool to parallelize slice extraction across cores. Inference is still sequential by default (safe for Python/GIL callbacks), but can be parallelized via `parallel_inference` for pure-Rust callbacks.
+
+```mermaid
+flowchart TD
+    A["Slices"] --> B{"parallel feature?"}
+    B -->|No| C["Extract sequentially"]
+    B -->|Yes| D["Extract in parallel\n(rayon thread pool)"]
+    C --> E{"parallel_inference?"}
+    D --> E
+    E -->|No| F["infer_batch()\n(sequential, GIL-safe)"]
+    E -->|Yes| G["infer() per slice\n(parallel, Rust-only)"]
+    F --> H["Results"]
+    G --> H
+```
 
 ### CUDA Backend
 
-Optimized GPU path:
+Optimized GPU path with multi-stream concurrency and extract/infer pipelining:
 
 1. **Upload once** — the full image is transferred to GPU memory a single time
-2. **GPU slice extraction** — a custom PTX kernel (`extract_slice_kernel`) runs on the GPU to crop each tile, avoiding CPU-GPU round-trips per slice
+2. **Multi-stream extraction** — multiple CUDA streams (`num_streams`, default: 2) extract slices concurrently, distributing work across streams round-robin
 3. **Batch processing** — slices are processed in configurable batches (`max_batch_size`, default: 8)
-4. **CPU fallback** — if the kernel fails to load, extraction falls back to CPU automatically
+4. **Pipelining** — when enabled (default: `true`), GPU extraction of chunk N+1 overlaps with CPU inference of chunk N, hiding extraction latency behind inference
+5. **CPU fallback** — if the kernel fails to load, extraction falls back to CPU automatically
 
 ```mermaid
 flowchart TD
     A["Full image on CPU"] --> B["Upload to GPU (once)"]
     B --> C{"Kernel loaded?"}
-    C -->|Yes| D["Extract slices on GPU\n(PTX kernel, 16x16 blocks)"]
     C -->|No| E["Extract slices on CPU\n(fallback)"]
-    D --> F["Download slice pixels"]
-    E --> F
-    F --> G["Run inference callback"]
-    G --> H["Collect detections"]
+    C -->|Yes| P{"Pipeline enabled?"}
+
+    P -->|No| D["Extract chunk on GPU\n(multi-stream, 16x16 blocks)"]
+    D --> S["Sync streams"]
+    S --> F["Download slice pixels"]
+    F --> G["infer_batch()\n(CPU inference)"]
+    G -->|"next chunk"| D
+
+    P -->|Yes| D2["Extract chunk 0\n(multi-stream)"]
+    D2 --> S2["Sync + download chunk 0"]
+    S2 --> PIPE["Extract chunk 1 (GPU)\n‖ Infer chunk 0 (CPU)"]
+    PIPE --> S3["Sync + download chunk 1"]
+    S3 -->|"continue"| PIPE2["Extract chunk N+1 (GPU)\n‖ Infer chunk N (CPU)"]
+
+    E --> F2["Download slice pixels"]
+    F2 --> G2["infer_batch()"]
 ```
 
-The PTX kernel uses 16x16 thread blocks where each thread copies one pixel (all channels) from the source image at the correct offset to the destination slice buffer.
+The PTX kernel uses 16x16 thread blocks where each thread copies one pixel (all channels) from the source image at the correct offset to the destination slice buffer. Streams enable concurrent kernel execution across different slices.
 
 ## Key Design Patterns
 
